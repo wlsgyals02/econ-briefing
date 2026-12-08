@@ -58,6 +58,7 @@ function setTab(name) {
 }
 async function route() {
   const h = location.hash || '#/today';
+  if (scrollHandler) { window.removeEventListener('scroll', scrollHandler); scrollHandler = null; }
   window.scrollTo(0, 0);
   try {
     if (h.startsWith('#/b/')) { setTab('today'); await showBriefing(decodeURIComponent(h.slice(4))); }
@@ -71,121 +72,169 @@ async function route() {
 window.addEventListener('hashchange', route);
 
 // ---------- 브리핑 한 편 ----------
+const DOW = '일월화수목금토';
+function prettyDate(d) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d || ''));
+  if (!m) return d || '';
+  const dt = new Date(+m[1], +m[2] - 1, +m[3]);
+  return (+m[2]) + '월 ' + (+m[3]) + '일 (' + DOW[dt.getDay()] + ')';
+}
+function changeDir(ch) {
+  const t = String(ch || '').trim();
+  if (!/[1-9]/.test(t)) return 'flat';   // +0.0bp 같은 보합
+  return /^[+▲]/.test(t) ? 'up' : /^[-−▼]/.test(t) ? 'down' : 'flat';
+}
+function sectionHead(title, sub) {
+  return el('div', { class: 'sec-head' }, el('h2', { text: title }), sub ? el('span', { class: 'sec-sub', text: sub }) : null);
+}
+
+let scrollHandler = null;
 async function showBriefing(id) {
   const list = await loadIndex();
-  if (!list.length) { app.replaceChildren(el('p', { class: 'muted', text: '아직 브리핑이 없어.' })); return; }
+  if (!list.length) { app.replaceChildren(el('p', { class: 'empty', text: '아직 브리핑이 없어.' })); return; }
   let i = id ? list.findIndex(x => x.id === id) : 0;
   if (i < 0) i = 0;
   const item = list[i];
   pageTitle.textContent = i === 0 ? '오늘' : '브리핑';
-  app.replaceChildren(el('p', { class: 'muted', text: '불러오는 중...' }));
+  app.replaceChildren(el('p', { class: 'empty', text: '불러오는 중...' }));
 
   const b = await getJSON('data/briefings/' + encodeURIComponent(item.id) + '.json');
-  const weekly = (b.type || item.type) === 'weekly';
-
-  // 이전(더 옛날) = 다음 인덱스, 다음(더 최근) = 이전 인덱스
+  const type = b.type || item.type;
+  const weekly = type === 'weekly';
   const older = list[i + 1], newer = list[i - 1];
   const go = x => () => { location.hash = '#/b/' + encodeURIComponent(x.id); };
-  const makeNav = () => el('div', { class: 'navrow' },
-    el('button', { disabled: !older, onclick: older && go(older) }, '< 이전 날'),
-    el('button', { disabled: !newer, onclick: newer && go(newer) }, '다음 날 >'));
 
-  const out = [makeNav()];
+  const parts = [];   // [chip 이름, 노드]
 
-  // 1. 날짜 · 종류 · 제목
-  out.push(el('div', { class: 'meta' }, b.date || item.date || '', el('span', { class: 'badge', text: typeName(b.type || item.type) })));
-  out.push(el('h2', { class: 'title pre', style: 'border:0;padding:0', text: b.title || item.title || '' }));
+  // 1. 머리: 날짜 · 종류 · 제목
+  const hero = el('header', { class: 'hero' },
+    el('div', { class: 'hero-nav' },
+      el('button', { class: 'icon-btn', 'aria-label': '이전 브리핑', disabled: !older, onclick: older && go(older) }, '‹'),
+      el('div', { class: 'hero-date' },
+        el('span', { text: prettyDate(b.date || item.date) }),
+        el('span', { class: 'badge' + (weekly ? ' weekly' : ''), text: typeName(type) })),
+      el('button', { class: 'icon-btn', 'aria-label': '다음 브리핑', disabled: !newer, onclick: newer && go(newer) }, '›')),
+    el('h1', { class: 'hero-title pre', text: b.title || item.title || '' }),
+    isRead(item.id) ? el('div', { class: 'read-pill', text: '읽음' }) : null);
 
   // 2. 오늘의 3줄
-  if (has(b.top3)) out.push(el('section', { class: 'top3' },
-    el('h3', { text: weekly ? '이번 주 3줄' : '오늘의 3줄' }),
-    el('ol', null, b.top3.map(t => el('li', { class: 'pre', text: t })))));
+  if (has(b.top3)) parts.push(['3줄', el('section', { class: 'card top3' },
+    el('div', { class: 'top3-label', text: weekly ? '이번 주 3줄' : '오늘의 3줄' }),
+    el('ol', null, b.top3.map((t, k) => el('li', null, el('span', { class: 'num', text: String(k + 1) }), el('span', { class: 'pre', text: t })))))]);
 
-  // 3. 복습
-  if (has(b.review)) out.push(el('section', { class: 'review' },
-    el('h3', { text: '복습: 지난 퀴즈 정답' }),
-    el('ul', null, b.review.map(t => el('li', { class: 'pre', text: t })))));
+  // 3. 복습 (접어 둠)
+  if (has(b.review)) parts.push(['복습', el('details', { class: 'card fold review' },
+    el('summary', null, el('span', { class: 'fold-title', text: '복습: 지난 퀴즈 정답' }), el('span', { class: 'chev' })),
+    el('ul', { class: 'plain' }, b.review.map(t => el('li', { class: 'pre', text: t }))))]);
 
-  // 4. 시장 지표
+  // 4. 시장 지표: 타일
   const m = b.markets;
   if (m && has(m.rows)) {
     const anyPress = m.rows.some(r => r && r.press === true);
-    const sec = el('section', null, el('h2', { text: '시장 지표' }));
-    if (has(m.asOf) || has(m.source)) sec.append(el('p', { class: 'muted small', text: [m.asOf, m.source && ('출처: ' + m.source)].filter(Boolean).join(' · ') }));
-    const tbody = el('tbody', null, m.rows.map(r => {
-      const ch = String(r.change || '');
-      const dir = /^[+▲]/.test(ch.trim()) ? 'up' : /^[-−▼]/.test(ch.trim()) ? 'down' : '';
-      return el('tr', null,
-        el('td', { text: r.name || '' }),
-        el('td', { class: 'num' }, (r.value || '') + (r.press === true ? '*' : ''),
-          ch ? el('div', { class: 'small ' + dir, text: ch }) : null),
-        el('td', { class: 'pre', text: r.note || '' }));
+    const tiles = el('div', { class: 'tiles' }, m.rows.map(r => {
+      const dir = changeDir(r.change);
+      return el('div', { class: 'tile' },
+        el('div', { class: 'tile-name', text: r.name || '' }),
+        el('div', { class: 'tile-value' }, r.value || '', r.press === true ? el('sup', { text: '*' }) : null),
+        has(r.change) ? el('div', { class: 'chg ' + dir, text: (dir === 'up' ? '▲ ' : dir === 'down' ? '▼ ' : '') + String(r.change).replace(/^[+\-−▲▼]\s*/, '') }) : null,
+        has(r.note) ? el('div', { class: 'tile-note pre', text: r.note }) : null);
     }));
-    sec.append(el('div', { class: 'tablewrap' }, el('table', null,
-      el('thead', null, el('tr', null, el('th', { text: '지표' }), el('th', { text: '수치(등락)' }), el('th', { text: '한 줄' }))), tbody)));
-    if (anyPress) sec.append(el('p', { class: 'muted small', text: '*는 언론 기준' }));
-    out.push(sec);
+    const foot = [m.asOf && ('기준: ' + m.asOf), m.source && ('출처: ' + m.source), anyPress && '*는 언론 기준'].filter(Boolean);
+    parts.push(['지표', el('section', null, sectionHead('시장 지표', has(m.asOf) ? m.asOf : ''), tiles,
+      foot.length ? el('details', { class: 'foot' }, el('summary', { text: '기준·출처 보기' }), foot.map(t => el('p', { class: 'pre', text: t }))) : null)]);
   }
 
-  // 5. 뉴스 카드
+  // 5. 뉴스: 접는 카드 (제목 + 그래서 한 줄만 먼저)
   if (has(b.news)) {
-    const sec = el('section', null, el('h2', { text: weekly ? '이번 주 핵심' : '뉴스' }));
-    const F = [['what', '무슨 일'], ['numbers', '숫자'], ['sowhat', '그래서'], ['flow', '흐름'], ['exam', '시험 연결']];
-    for (const n of b.news) {
-      const card = el('article', { class: 'card' });
-      if (has(n.area)) card.append(el('div', { class: 'area', text: '[' + n.area + ']' }));
-      if (has(n.title)) card.append(el('h3', { class: 'pre', text: n.title }));
-      for (const [k, label] of F) if (has(n[k])) card.append(el('div', { class: 'field' + (k === 'exam' ? ' exam' : '') }, el('b', { text: label }), el('span', { class: 'pre', text: n[k] })));
-      const s = sourceLine(n.source); if (s) card.append(s);
-      sec.append(card);
-    }
-    out.push(sec);
+    const F = [['what', '무슨 일'], ['numbers', '숫자'], ['flow', '흐름']];
+    parts.push(['뉴스', el('section', null, sectionHead(weekly ? '이번 주 핵심' : '뉴스', b.news.length + '개'),
+      b.news.map(n => el('details', { class: 'card fold news' },
+        el('summary', null,
+          el('div', { class: 'news-main' },
+            has(n.area) ? el('span', { class: 'tag', text: n.area }) : null,
+            has(n.title) ? el('div', { class: 'news-title pre', text: n.title }) : null,
+            has(n.sowhat) ? el('div', { class: 'sowhat pre' }, el('b', { text: '그래서 ' }), n.sowhat) : null),
+          el('span', { class: 'chev' })),
+        el('div', { class: 'fold-body' },
+          F.filter(([k]) => has(n[k])).map(([k, label]) => el('div', { class: 'field' }, el('div', { class: 'field-label', text: label }), el('div', { class: 'pre', text: n[k] }))),
+          has(n.exam) ? el('div', { class: 'exam' }, el('span', { class: 'exam-label', text: '시험 연결' }), el('span', { class: 'pre', text: n.exam })) : null,
+          sourceLine(n.source)))))]);
   }
 
   // 6. 단신
-  if (has(b.briefs)) out.push(el('section', null, el('h2', { text: '단신' }),
-    el('ul', { class: 'briefs' }, b.briefs.map(x => el('li', null,
-      has(x.title) ? el('b', { text: x.title }) : null,
-      has(x.line) ? el('div', { class: 'pre', text: x.line }) : null,
-      sourceLine(x.source))))));
+  if (has(b.briefs)) parts.push(['단신', el('section', null, sectionHead('단신'),
+    el('div', { class: 'card briefs' }, b.briefs.map(x => el('div', { class: 'brief' },
+      has(x.title) ? el('div', { class: 'brief-title pre', text: x.title }) : null,
+      has(x.line) ? el('div', { class: 'brief-line pre', text: x.line }) : null,
+      sourceLine(x.source)))))]);
 
-  // 7. sections
-  if (has(b.sections)) for (const s of b.sections) {
-    const sec = el('section', null);
-    if (has(s.title)) sec.append(el('h2', { text: s.title }));
-    if (has(s.lead)) sec.append(el('p', { class: 'lead pre', text: s.lead }));
-    if (has(s.text)) sec.append(el('p', { class: 'pre', text: s.text }));
-    if (has(s.formula)) sec.append(el('div', { class: 'formula', text: s.formula }));
-    if (s.table && (has(s.table.head) || has(s.table.rows))) sec.append(el('div', { class: 'tablewrap' }, el('table', null,
-      has(s.table.head) ? el('thead', null, el('tr', null, s.table.head.map(h => el('th', { text: h })))) : null,
-      el('tbody', null, (s.table.rows || []).map(r => el('tr', null, (r || []).map(c => el('td', { class: 'pre', text: c }))))))));
-    if (has(s.bullets)) sec.append(el('ul', null, s.bullets.map(t => el('li', { class: 'pre', text: t }))));
-    out.push(sec);
-  }
+  // 7. sections (딥다이브, 면접 질문, 일정 등)
+  if (has(b.sections)) b.sections.forEach(s => {
+    const name = String(s.title || '더 보기').split(':')[0].trim().slice(0, 8);
+    const sub = String(s.title || '').includes(':') ? String(s.title).split(':').slice(1).join(':').trim() : '';
+    parts.push([name, el('section', null,
+      sectionHead(sub ? name : (s.title || ''), sub),
+      el('div', { class: 'card deep' },
+        has(s.lead) ? el('p', { class: 'lead pre', text: s.lead }) : null,
+        has(s.formula) ? el('div', { class: 'formula', text: s.formula }) : null,
+        s.table && (has(s.table.head) || has(s.table.rows)) ? el('div', { class: 'tablewrap' }, el('table', null,
+          has(s.table.head) ? el('thead', null, el('tr', null, s.table.head.map(h => el('th', { text: h })))) : null,
+          el('tbody', null, (s.table.rows || []).map(r => el('tr', null, (r || []).map(c => el('td', { class: 'pre', text: c }))))))) : null,
+        has(s.text) ? el('p', { class: 'pre', text: s.text }) : null,
+        has(s.bullets) ? el('ul', { class: 'points' }, s.bullets.map(t => el('li', { class: 'pre', text: t }))) : null))]);
+  });
 
   // 8. 퀴즈
-  if (has(b.quiz)) out.push(el('section', { class: 'quiz' }, el('h2', { text: '퀴즈' }),
-    b.quiz.map((q, qi) => renderQuiz(q, qi))));
+  if (has(b.quiz)) parts.push(['퀴즈', el('section', { class: 'quiz' }, sectionHead('퀴즈', b.quiz.length + '문제'),
+    b.quiz.map((q, qi) => renderQuiz(q, qi)))]);
 
   // 9. 용어 정리
-  if (has(b.terms)) out.push(el('section', null, el('h2', { text: '용어 정리' }),
-    el('div', { class: 'tablewrap' }, el('table', null,
-      el('thead', null, el('tr', null, el('th', { text: '용어' }), el('th', { text: '뜻' }))),
-      el('tbody', null, b.terms.map(t => el('tr', null, el('td', null, el('b', { text: t.term || '' })), el('td', { class: 'pre', text: t.def || '' }))))))));
+  if (has(b.terms)) parts.push(['용어', el('section', null, sectionHead('용어 정리'),
+    el('div', { class: 'card terms' }, b.terms.map(t => el('div', { class: 'term-row' },
+      el('div', { class: 'term-name', text: t.term || '' }), el('div', { class: 'pre', text: t.def || '' })))))]);
 
-  // 10. 다 읽음 표시
+  // 섹션 바로가기 줄 + 읽기 진행 막대
+  const bar = el('div', { class: 'progress' });
+  const chips = parts.map(([name, node], k) => {
+    node.id = 'sec-' + k;
+    return el('button', { class: 'chip', onclick: () => node.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, name);
+  });
+  const chipbar = el('nav', { class: 'chipbar', 'aria-label': '섹션 바로가기' }, el('div', { class: 'chips' }, chips), bar);
+
+  // 10. 다 읽음 + 이전/다음
   const readBtn = el('button', { class: 'readbtn' });
   const paint = () => {
     const r = isRead(item.id);
-    readBtn.textContent = r ? '읽음 표시됨 (누르면 취소)' : '다 읽음 표시';
-    readBtn.className = 'readbtn' + (r ? '' : ' primary');
+    readBtn.textContent = r ? '읽음 표시됨 · 누르면 취소' : '다 읽음 표시';
+    readBtn.className = 'readbtn' + (r ? ' done' : ' primary');
   };
   readBtn.addEventListener('click', () => { setRead(item.id, !isRead(item.id)); paint(); });
   paint();
-  out.push(readBtn);
-  out.push(makeNav());
+  const bottomNav = el('div', { class: 'navrow' },
+    el('button', { disabled: !older, onclick: older && go(older) }, '‹ 이전 브리핑'),
+    el('button', { disabled: !newer, onclick: newer && go(newer) }, '다음 브리핑 ›'));
 
-  app.replaceChildren(...out);
+  app.replaceChildren(hero, chipbar, ...parts.map(p => p[1]), readBtn, bottomNav);
+
+  // 스크롤에 따라 진행 막대와 현재 섹션 칩 표시
+  if (scrollHandler) window.removeEventListener('scroll', scrollHandler);
+  let ticking = false;
+  scrollHandler = () => {
+    if (ticking) return; ticking = true;
+    requestAnimationFrame(() => {
+      ticking = false;
+      const max = document.documentElement.scrollHeight - innerHeight;
+      bar.style.transform = 'scaleX(' + (max > 0 ? Math.min(1, scrollY / max) : 0) + ')';
+      let cur = 0;
+      parts.forEach(([, node], k) => { if (node.getBoundingClientRect().top < 140) cur = k; });
+      chips.forEach((c, k) => {
+        const on = k === cur;
+        if (on !== c.classList.contains('on')) { c.classList.toggle('on', on); if (on) { const box = c.parentNode; box.scrollTo({ left: c.offsetLeft - (box.clientWidth - c.offsetWidth) / 2, behavior: 'smooth' }); } }
+      });
+    });
+  };
+  window.addEventListener('scroll', scrollHandler, { passive: true });
+  scrollHandler();
 }
 
 // ---------- 퀴즈 ----------
@@ -263,10 +312,10 @@ function renderQuiz(q, qi) {
 
 function sourceLine(src) {
   if (!src || !(has(src.name) || has(src.url))) return null;
-  const label = [src.name, src.date].filter(Boolean).join(', ') || src.url;
-  const p = el('div', { class: 'src' }, '출처: ');
-  if (isHttps(src.url)) p.append(el('a', { href: src.url, target: '_blank', rel: 'noopener noreferrer', text: label }));
-  else p.append(label);
+  const label = [src.name, src.date].filter(Boolean).join(' · ') || src.url;
+  const p = el('div', { class: 'src' });
+  if (isHttps(src.url)) p.append(el('a', { href: src.url, target: '_blank', rel: 'noopener noreferrer', text: '출처 ' + label + ' ↗' }));
+  else p.append('출처 ' + label);
   return p;
 }
 
@@ -274,8 +323,9 @@ function sourceLine(src) {
 async function showList() {
   pageTitle.textContent = '지난 브리핑';
   const list = await loadIndex();
-  if (!list.length) { app.replaceChildren(el('p', { class: 'muted', text: '아직 브리핑이 없어.' })); return; }
+  if (!list.length) { app.replaceChildren(el('p', { class: 'empty', text: '아직 브리핑이 없어.' })); return; }
   const read = readSet();
+  const unread = list.filter(x => !read.has(x.id)).length;
   const groups = new Map();
   for (const x of list) {
     const d = String(x.date || '');
@@ -283,15 +333,21 @@ async function showList() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(x);
   }
-  const out = [];
+  const out = [el('p', { class: 'list-summary', text: '전체 ' + list.length + '편 · 안 읽음 ' + unread + '편' })];
   for (const [month, items] of groups) {
     out.push(el('h2', { class: 'month', text: month }));
-    out.push(el('ul', { class: 'list' }, items.map(x => el('li', null,
-      el('a', { href: '#/b/' + encodeURIComponent(x.id) },
-        el('span', { class: 'dot' + (read.has(x.id) ? '' : ' unread'), 'aria-label': read.has(x.id) ? '읽음' : '안 읽음' }),
-        el('span', null,
-          el('div', { class: 'when', text: (x.date || '') + ' · ' + typeName(x.type) }),
-          el('div', { text: x.title || x.id })))))));
+    out.push(el('div', { class: 'card list' }, items.map(x => {
+      const r = read.has(x.id);
+      const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(x.date || ''));
+      return el('a', { class: 'row' + (r ? ' read' : ''), href: '#/b/' + encodeURIComponent(x.id) },
+        el('div', { class: 'row-date' },
+          el('div', { class: 'row-day', text: m ? String(+m[2]) : '' }),
+          el('div', { class: 'row-dow', text: m ? DOW[new Date(+String(x.date).slice(0, 4), +m[1] - 1, +m[2]).getDay()] : '' })),
+        el('div', { class: 'row-body' },
+          el('span', { class: 'badge small' + (x.type === 'weekly' ? ' weekly' : ''), text: typeName(x.type) }),
+          el('div', { class: 'row-title', text: x.title || x.id })),
+        el('span', { class: 'dot' + (r ? '' : ' unread'), 'aria-label': r ? '읽음' : '안 읽음' }));
+    })));
   }
   app.replaceChildren(...out);
 }
@@ -313,22 +369,22 @@ async function showTerms() {
     }
   }
   const all = [...map.values()].sort((a, b) => a.term.localeCompare(b.term, 'ko'));
-  const box = el('div');
-  const input = el('input', { class: 'search', type: 'search', placeholder: '용어 검색', 'aria-label': '용어 검색' });
-  const count = el('p', { class: 'muted small' });
+  const box = el('div', { class: 'card terms' });
+  const input = el('input', { class: 'search', type: 'search', placeholder: '용어나 뜻으로 검색', 'aria-label': '용어 검색' });
+  const count = el('p', { class: 'list-summary' });
   const draw = () => {
     const q = input.value.trim().toLowerCase();
     const hit = q ? all.filter(t => t.term.toLowerCase().includes(q) || t.def.toLowerCase().includes(q)) : all;
-    count.textContent = hit.length + '개';
-    box.replaceChildren(...hit.map(t => el('div', { class: 'term' },
-      el('div', { class: 'name', text: t.term }),
+    count.textContent = (q ? '검색 결과 ' : '전체 ') + hit.length + '개';
+    box.replaceChildren(...hit.map(t => el('div', { class: 'term-row' },
+      el('div', { class: 'term-name', text: t.term }),
       el('div', { class: 'pre', text: t.def }),
-      t.first ? el('div', { class: 'muted small', text: '처음 나온 날 ' + t.first + (t.last && t.last !== t.first ? ' · 최근 ' + t.last : '') }) : null)));
-    if (!hit.length) box.append(el('p', { class: 'muted', text: '찾는 용어가 없어.' }));
+      t.first ? el('div', { class: 'term-date', text: '처음 나온 날 ' + t.first + (t.last && t.last !== t.first ? ' · 최근 ' + t.last : '') }) : null)));
+    box.hidden = !hit.length;
   };
   input.addEventListener('input', draw);
   draw();
-  app.replaceChildren(input, count, box);
+  app.replaceChildren(el('div', { class: 'searchbar' }, input), count, box);
 }
 
 // ---------- 시작 ----------

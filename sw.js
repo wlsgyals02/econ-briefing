@@ -1,8 +1,8 @@
 // 오프라인 캐시. 앱 파일을 고치면 VERSION 숫자를 올려 줘야 폰에 새 버전이 반영된다.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = 'briefing-' + VERSION;
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.json',
-  'icons/icon-192.png', 'icons/icon-512.png'];
+  'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
