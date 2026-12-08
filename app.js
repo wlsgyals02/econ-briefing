@@ -26,7 +26,10 @@ function icon(name) {
   const paths = {
     search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
     mark: '<path d="M6 4h12v17l-6-4-6 4z"/>',
-    chevron: '<path d="M6 9l6 6 6-6"/>'
+    chevron: '<path d="M6 9l6 6 6-6"/>',
+    bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z"/>',
+    down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+    cap: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/>'
   };
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('class', 'ic ic-' + name);
@@ -111,6 +114,97 @@ function sourceLine(src) {
   const text = '출처 ' + ([src.name, src.date].filter(Boolean).join(' · ') || src.url);
   return el('div', { class: 'src' }, isHttps(src.url) ? el('a', { href: src.url, target: '_blank', rel: 'noopener noreferrer', text: text + ' ↗' }) : text);
 }
+// ---------- 뉴스 카드 ----------
+const UNIT = '(?:%p|%|bp|조\\s?원|억\\s?달러|억\\s?원|만\\s?원|조|억|원|달러|배|명|p)';
+const NUM_RE = new RegExp('[+\\-−]?\\d[\\d,]*(?:\\.\\d+)?(?:조\\s?\\d[\\d,]*(?:억|만))?\\s?' + UNIT + '?', 'g');
+// 괄호 밖의 ", " 와 ". " 에서만 문장을 자른다
+function splitClauses(text) {
+  const s = String(text || '').replace(/\s*->\s*/g, ' → '); const out = []; let depth = 0, cur = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '(') depth++; else if (c === ')') depth = Math.max(0, depth - 1);
+    if (depth === 0 && (c === ',' || c === '.') && /\s|$/.test(s[i + 1] || '') && !/\d/.test(s[i + 1] || '')) { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
+    if (c === '\n' && depth === 0) { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+// 문장에서 대표 숫자 하나를 골라 [값, 설명]으로. 단위가 붙었거나 쉼표·소수점이 있는 숫자만 대표로 본다.
+function pickFigure(clause) {
+  NUM_RE.lastIndex = 0; let m;
+  while ((m = NUM_RE.exec(clause))) {
+    const v = m[0].trim(); const before = clause[m.index - 1] || ''; const after = clause[m.index + m[0].length] || '';
+    if (before === '/' || after === '/' || /^\d+$/.test(v.replace(/^[+\-−]/, '')) && !/[,.]/.test(v)) {
+      if (!new RegExp(UNIT + '$').test(v) || before === '/' || after === '/') continue;
+    }
+    const tail = clause.slice(m.index + m[0].length).replace(/^(으로|은|는|이|가|을|를|로|와|과|에|의)(?=\s|$)/, '');
+    const rest = (clause.slice(0, m.index) + tail).replace(/\s{2,}/g, ' ').replace(/\(\s*,\s*/g, '(').replace(/^\s*[,·]\s*|\s+$/g, '').trim();
+    return { value: v, label: rest };
+  }
+  return null;
+}
+function figuresOf(n) {
+  if (Array.isArray(n.figures) && n.figures.length) return n.figures.filter(f => f && has(f.value)).map(f => ({ value: String(f.value), label: String(f.label || '') }));
+  return splitClauses(n.numbers).map(c => pickFigure(c) || { value: '', label: c });
+}
+// 숫자와 영문 약어를 굵게
+function emphasize(text) {
+  const s = String(text || '').replace(/\s*->\s*/g, ' → '); const out = [];
+  const re = new RegExp('\\b[A-Z][A-Z0-9]{1,7}\\b|' + NUM_RE.source, 'g'); let last = 0, m;
+  while ((m = re.exec(s))) {
+    const t = m[0]; const plain = /^[+\-−]?\d+$/.test(t.trim());
+    if (plain) continue;
+    if (m.index > last) out.push(s.slice(last, m.index)); out.push(el('b', { text: t })); last = m.index + t.length;
+  }
+  if (last < s.length) out.push(s.slice(last));
+  return out;
+}
+const CERT = { '투운사': '투자자산운용사', '신분사': '신용분석사', '신용분석사': '신용분석사', '투자자산운용사': '투자자산운용사' };
+function examBlock(text) {
+  const alts = String(text).split(/\s+\/\s+/).map(x => x.trim()).filter(Boolean);
+  const path = alts[0].split('>').map(x => x.trim()).filter(Boolean);
+  const cert = CERT[path[0]] ? path.shift() : null;
+  const crumbs = [];
+  path.forEach((p, k) => { if (k) crumbs.push(el('span', { class: 'crumb-sep', text: '›' })); crumbs.push(el('span', { class: 'crumb', text: p })); });
+  return el('div', { class: 'exam' },
+    cert ? el('span', { class: 'cert' }, icon('cap'), CERT[cert]) : null,
+    el('div', { class: 'crumbs' }, crumbs),
+    alts.length > 1 ? el('div', { class: 'alt-tags' }, alts.slice(1).map(t => el('span', { class: 'alt-tag', text: t }))) : null);
+}
+function subLabel(text) { return el('div', { class: 'sub-label', text }); }
+function newsCard(n) {
+  const src = n.source || {};
+  const srcText = [src.name, src.date && src.date.replace(/-/g, '. ')].filter(Boolean).join(' · ');
+  const meta = el('div', { class: 'news-meta' },
+    has(n.area) ? el('span', { class: 'tag', text: n.area }) : null,
+    srcText ? (isHttps(src.url) ? el('a', { class: 'news-src', href: src.url, target: '_blank', rel: 'noopener noreferrer', text: srcText }) : el('span', { class: 'news-src', text: srcText })) : null);
+  // 핵심 요약: 화살표로 이어진 문장은 원인 → 결과 단계로
+  const steps = String(n.sowhat || '').replace(/\s*->\s*/g, ' → ').split(/\s*→\s*/).filter(Boolean);
+  const keyBox = has(n.sowhat) ? el('div', { class: 'keybox' },
+    el('div', { class: 'keybox-title' }, icon('bulb'), '핵심 요약'),
+    steps.length > 1
+      ? el('div', { class: 'chain' }, steps.flatMap((t, k) => [k ? el('div', { class: 'chain-arrow' }, icon('down')) : null, el('div', { class: 'chain-step pre', text: t })]))
+      : el('div', { class: 'pre', text: n.sowhat })) : null;
+
+  const figs = has(n.numbers) || has(n.figures) ? figuresOf(n) : [];
+  const flowSteps = String(n.flow || '').replace(/\s*->\s*/g, ' → ').split(/\s*→\s*/).filter(Boolean);
+  return el('details', { class: 'news' },
+    el('summary', null,
+      el('div', { class: 'news-main' }, meta, has(n.title) ? el('div', { class: 'news-title pre', text: n.title }) : null),
+      icon('chevron')),
+    keyBox,
+    el('div', { class: 'news-body' },
+      has(n.what) ? el('div', { class: 'block' }, subLabel('무슨 일'), el('p', { class: 'what pre' }, emphasize(n.what))) : null,
+      figs.length ? el('div', { class: 'block' }, subLabel('주요 수치'),
+        el('div', { class: 'figs' }, figs.map(f => f.value
+          ? el('div', { class: 'fig' }, el('div', { class: 'fig-value', text: f.value }), f.label ? el('div', { class: 'fig-label pre', text: f.label }) : null)
+          : el('div', { class: 'fig plain pre', text: f.label })))) : null,
+      flowSteps.length ? el('div', { class: 'block' }, subLabel('흐름'),
+        el('ol', { class: 'timeline' }, flowSteps.map(t => el('li', { class: 'pre', text: t })))) : null,
+      has(n.exam) ? el('div', { class: 'block' }, subLabel('시험 연계'), examBlock(n.exam)) : null));
+}
+
 function markButton(term) {
   const b = el('button', { class: 'mark', 'aria-label': '복습할 용어로 표시' }, icon('mark'));
   const paint = on => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); };
@@ -168,22 +262,9 @@ async function showBriefing(id) {
       foot.length ? el('details', { class: 'foot' }, el('summary', null, '기준 시점·출처', icon('chevron')), foot.map(t => el('p', { class: 'pre', text: t }))) : null));
   }
 
-  // 뉴스: 제목 + 그래서 한 줄만 먼저, 누르면 펼침
-  if (has(b.news)) {
-    const F = [['what', '무슨 일'], ['numbers', '숫자'], ['flow', '흐름']];
-    groups['뉴스'].push(el('section', null, sectionHead(weekly ? '이번 주 핵심' : '뉴스'),
-      el('div', { class: 'card flush' }, b.news.map(n => el('details', { class: 'news' },
-        el('summary', null,
-          el('div', { class: 'news-main' },
-            has(n.area) ? el('span', { class: 'tag', text: n.area }) : null,
-            has(n.title) ? el('div', { class: 'news-title pre', text: n.title }) : null,
-            has(n.sowhat) ? el('div', { class: 'sowhat pre' }, el('span', { class: 'sowhat-label', text: '그래서 ' }), n.sowhat) : null),
-          icon('chevron')),
-        el('div', { class: 'news-body' },
-          F.filter(([k]) => has(n[k])).map(([k, lab]) => el('div', { class: 'field' }, el('div', { class: 'field-label', text: lab }), el('div', { class: 'pre', text: n[k] }))),
-          has(n.exam) ? el('div', { class: 'field' }, el('div', { class: 'field-label accent', text: '시험 연결' }), el('div', { class: 'pre', text: n.exam })) : null,
-          sourceLine(n.source)))))));
-  }
+  // 뉴스: 카드를 누르면 무슨 일·주요 수치·흐름·시험 연계가 펼쳐진다
+  if (has(b.news)) groups['뉴스'].push(el('section', null, sectionHead(weekly ? '이번 주 핵심' : '뉴스'),
+    el('div', { class: 'card flush' }, b.news.map(newsCard))));
   // 단신은 뉴스 탭에 묶음
   if (has(b.briefs)) groups['뉴스'].push(el('section', null, sectionHead('단신'),
     el('div', { class: 'card flush' }, b.briefs.map(x => el('div', { class: 'brief' },
