@@ -1,11 +1,11 @@
 // 오프라인 캐시. 앱 파일을 고치면 VERSION 숫자를 올려 줘야 폰에 새 버전이 반영된다.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = 'briefing-' + VERSION;
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.json',
   'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -20,25 +20,11 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
 
-  if (url.pathname.includes('/data/')) {
-    // 데이터: 네트워크 우선, 실패하면 캐시
-    e.respondWith(
-      fetch(req, { cache: 'no-store' }).then(res => {
-        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
-        return res;
-      }).catch(() => caches.match(req).then(r => r || Response.error()))
-    );
-    return;
-  }
-
-  // 앱 화면 파일: 캐시 먼저 보여 주고 뒤에서 갱신
+  // 모든 파일: 네트워크 우선(새 버전 바로 반영), 인터넷이 없으면 캐시
   e.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(cached => {
-      const net = fetch(req).then(res => {
-        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
-        return res;
-      }).catch(() => cached);
-      return cached || net;
-    })
+    fetch(req, { cache: 'no-cache' }).then(res => {
+      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
+      return res;
+    }).catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || Response.error()))
   );
 });
