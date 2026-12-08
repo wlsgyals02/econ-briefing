@@ -1,5 +1,5 @@
 // 오프라인 캐시. 앱 파일을 고치면 VERSION 숫자를 올려 줘야 폰에 새 버전이 반영된다.
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = 'briefing-' + VERSION;
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.json',
   'icons/icon-192.png', 'icons/icon-512.png'];

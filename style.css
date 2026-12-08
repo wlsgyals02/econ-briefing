@@ -108,3 +108,17 @@ td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .term { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .term .name { font-weight: 700; }
 td b { white-space: nowrap; }
+
+/* 퀴즈 직접 풀기 */
+.choicelist { display: flex; flex-direction: column; gap: 8px; margin: 12px 0 4px; }
+button.choice { text-align: left; font-weight: 400; padding: 10px 14px; line-height: 1.5; background: var(--bg); }
+button.choice:disabled { opacity: 1; }
+button.choice.right { border: 2px solid #2e7d32; background: rgba(46,125,50,.12); font-weight: 700; }
+button.choice.wrong { border-color: var(--line); color: var(--muted); text-decoration: line-through; }
+.reveal.ok { border: 2px solid #2e7d32; }
+.reveal.ok .answer { color: #2e7d32; }
+.reveal.ng { border-color: var(--muted); }
+@media (prefers-color-scheme: dark) {
+  button.choice.right, .reveal.ok { border-color: #66bb6a; }
+  .reveal.ok .answer { color: #66bb6a; }
+}

@@ -164,31 +164,8 @@ async function showBriefing(id) {
   }
 
   // 8. 퀴즈
-  if (has(b.quiz)) {
-    const sec = el('section', { class: 'quiz' }, el('h2', { text: '퀴즈' }));
-    b.quiz.forEach((q, qi) => {
-      const card = el('div', { class: 'card' }, el('div', { class: 'pre' }, el('b', { text: 'Q' + (qi + 1) + '. ' }), q.q || ''));
-      if (has(q.choices)) card.append(el('ol', { class: 'choices' }, q.choices.map((c, ci) => el('li', { class: 'pre', text: (CIRCLED[ci] || (ci + 1) + '.') + ' ' + c }))));
-      const btns = el('div', { class: 'btns' }); card.append(btns);
-      const showAnswer = () => {
-        ansBtn.remove();
-        card.append(el('div', { class: 'reveal' },
-          el('div', { class: 'answer pre', text: '정답: ' + (q.answer || '') }),
-          has(q.explain) ? el('div', { class: 'pre', text: q.explain }) : null));
-      };
-      const ansBtn = el('button', { class: 'primary', onclick: showAnswer }, '정답 보기');
-      if (has(q.hint)) {
-        const hintBtn = el('button', { onclick: () => {
-          hintBtn.remove();
-          btns.before(el('div', { class: 'reveal pre' }, el('b', { text: '힌트: ' }), q.hint));
-          btns.append(ansBtn);
-        } }, '힌트 보기');
-        btns.append(hintBtn);
-      } else btns.append(ansBtn);
-      sec.append(card);
-    });
-    out.push(sec);
-  }
+  if (has(b.quiz)) out.push(el('section', { class: 'quiz' }, el('h2', { text: '퀴즈' }),
+    b.quiz.map((q, qi) => renderQuiz(q, qi))));
 
   // 9. 용어 정리
   if (has(b.terms)) out.push(el('section', null, el('h2', { text: '용어 정리' }),
@@ -209,6 +186,79 @@ async function showBriefing(id) {
   out.push(makeNav());
 
   app.replaceChildren(...out);
+}
+
+// ---------- 퀴즈 ----------
+// answer에서 정답 보기 번호를 찾는다. "②", "② 내린다", "2", "2번", 보기 글자 그대로 모두 허용.
+function answerIndex(q) {
+  const n = has(q.choices) ? q.choices.length : 0;
+  const a = String(q.answer || '').trim();
+  if (!n || !a) return -1;
+  let i = CIRCLED.indexOf(a[0]);
+  if (i < 0) { const m = a.match(/^(\d+)\s*(번|\.|\)|$|\s)/); if (m) i = Number(m[1]) - 1; }
+  if (i < 0) i = q.choices.findIndex(c => String(c).trim() === a);
+  if (i < 0) { const hits = q.choices.map((c, k) => [String(c).trim(), k]).filter(([c]) => c && a.includes(c)); if (hits.length === 1) i = hits[0][1]; }
+  return i >= 0 && i < n ? i : -1;
+}
+
+function renderQuiz(q, qi) {
+  const card = el('div', { class: 'card' }, el('div', { class: 'pre' }, el('b', { text: 'Q' + (qi + 1) + '. ' }), q.q || ''));
+  const ans = answerIndex(q);
+  const label = ci => CIRCLED[ci] || (ci + 1) + '.';
+  const status = el('div', { 'aria-live': 'polite' });
+  const btns = el('div', { class: 'btns' });
+  let hintShown = false, done = false;
+
+  const showHint = () => {
+    if (hintShown || !has(q.hint)) return;
+    hintShown = true;
+    if (hintBtn) hintBtn.remove();
+    btns.before(el('div', { class: 'reveal pre' }, el('b', { text: '힌트: ' }), q.hint));
+    if (!ansBtn.isConnected) btns.append(ansBtn);
+  };
+  const finish = (box) => {
+    done = true;
+    btns.remove();
+    choiceBtns.forEach((c, k) => { c.disabled = true; if (k === ans) c.classList.add('right'); });
+    status.replaceChildren(box);
+  };
+  const explainBox = (head, cls) => el('div', { class: 'reveal ' + cls },
+    el('div', { class: 'answer pre', text: head }),
+    has(q.explain) ? el('div', { class: 'pre', text: q.explain }) : null);
+
+  const ansBtn = el('button', { class: 'primary', onclick: () => {
+    if (ans >= 0) finish(explainBox('정답: ' + label(ans) + ' ' + q.choices[ans], ''));
+    else { done = true; btns.remove(); status.replaceChildren(explainBox('정답: ' + (q.answer || ''), '')); }
+  } }, '정답 보기');
+  const hintBtn = has(q.hint) ? el('button', { onclick: showHint }, '힌트 보기') : null;
+
+  let choiceBtns = [];
+  if (has(q.choices) && ans >= 0) {
+    // 직접 골라 푸는 방식
+    choiceBtns = q.choices.map((c, ci) => el('button', { class: 'choice pre', onclick: () => {
+      if (done) return;
+      if (ci === ans) {
+        finish(explainBox('맞았어! 정답 ' + label(ans), 'ok'));
+      } else {
+        choiceBtns[ci].classList.add('wrong'); choiceBtns[ci].disabled = true;
+        const left = choiceBtns.filter(x => !x.disabled).length;
+        status.replaceChildren(el('div', { class: 'reveal ng' },
+          el('b', { text: label(ci) + '은(는) 아니야. ' }),
+          left > 1 ? '다시 골라 봐.' : '남은 보기를 골라 봐.'));
+        showHint();
+        if (!ansBtn.isConnected) btns.append(ansBtn);
+      }
+    } }, label(ci) + ' ' + c));
+    card.append(el('div', { class: 'choicelist' }, choiceBtns), status);
+    if (hintBtn) btns.append(hintBtn);
+  } else {
+    // 정답 번호를 못 읽으면 예전 방식: 힌트 → 정답 보기
+    if (has(q.choices)) card.append(el('ol', { class: 'choices' }, q.choices.map((c, ci) => el('li', { class: 'pre', text: label(ci) + ' ' + c }))));
+    card.append(status);
+    if (hintBtn) btns.append(hintBtn); else btns.append(ansBtn);
+  }
+  card.append(btns);
+  return card;
 }
 
 function sourceLine(src) {
